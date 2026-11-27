@@ -35,6 +35,7 @@ $ uv sync
 $ source .venv/bin/activate    # or prefix commands with `uv run`
 ```
 
+
 The first `import mujoco_py` compiles its extension, which takes about a minute. `third_party/` holds a gym 0.21.0 wheel rebuilt with a one-character metadata fix that uv needs; it is installed automatically.
 
 The environment pins **robosuite 1.2.0 / robomimic 0.2.0**. Datasets recorded with robosuite 1.5 (robomimic `*_v15.hdf5`) are **not** compatible: creating the eval environment fails with `unexpected keyword argument 'lite_physics'`. Use the datasets below.
@@ -71,6 +72,7 @@ chunked_policy/
   env/robomimic/, env_runner/,
   gym_util/                         rollout / evaluation in robosuite
   common/, codecs/                  replay buffer, sampler, checkpointing, video recorder, image codecs
+  common/vit_attention_viz.py       ViT patch attention recording and report (eval.py --vit-attention-viz)
   scripts/download_robomimic.py             download the ph datasets
   scripts/robomimic_dataset_conversion.py   delta -> absolute action conversion
 ```
@@ -158,6 +160,31 @@ Evaluation runs 50 test rollouts on 28 parallel environments by default (about 1
 ```console
 $ python eval.py -c data/outputs/.../checkpoints/latest.ckpt -o data/eval_output -d cuda:0
 ```
+
+### ViT attention visualization
+
+For a policy trained with the ViT encoder (`policy.vision_encoder=vit`), `--vit-attention-viz` also records the patch attention of the encoder during the rollouts:
+
+```console
+$ python eval.py -c data/outputs/.../checkpoints/latest.ckpt -o data/eval_output -d cuda:0 --vit-attention-viz
+```
+
+Forward hooks on the ViT (the model code is unchanged) record, at every policy step and for the latest observation step:
+- the attention each patch receives, per layer and head (averaged over the query patches);
+- the attention rollout over all layers (Abnar & Zuidema, 2020), with the residual connection mixed in as 0.5·A + 0.5·I. `MinVit` has no CLS token and the encoder flattens all output tokens with equal weight, so the saliency of a patch is its rollout averaged over the output tokens.
+
+Frames are kept for the episodes the runner records videos for (`n_train_vis` / `n_test_vis`); the episode-mean saliency is kept for all episodes. Outputs, in `<output_dir>/vit_attention/`:
+
+```
+frames/<train|test>_<seed>/<camera>/step_XXXX.png   annotated observations: camera crop | rollout saliency (top-3 patches boxed) | one map per layer
+report.html                                         self-contained report: success rates, mean saliency of successful vs failed
+                                                    test episodes, per-episode viewer (step scrubber, rollout / layer / head maps,
+                                                    click a patch to see where it draws from), table of all episodes
+attention.npz                                       recorded arrays (images, saliency, per-layer/head attention, rollout matrices)
+summary.json                                        per-episode success and mean saliency maps
+```
+
+`report.html` embeds all its data; when it would exceed 14 MB it keeps every k-th policy step (the frames keep all of them). The per-patch rollout matrix is left out above 256 patches (e.g. tool_hang's 216x216 crop). With a ResNet checkpoint the flag stops with an error before creating the environments.
 
 ## License and acknowledgement
 

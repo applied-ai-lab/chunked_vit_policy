@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ViT Attention Eval</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: summary header, aggregate maps per camera, then an episode viewer (episode list | camera panels + scrubber). */
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --fg: #1b1e25;
+  --muted: #5d6474;
+  --line: #dde0e7;
+  --accent: #3a5bd9;
+  --good: #1f8a5b;
+  --bad: #c2412d;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14161b; --surface: #1c1f26; --fg: #e7e9ee; --muted: #9aa1b2; --line: #2c303a;
+    --accent: #8ea4ff; --good: #4cc38a; --bad: #f07a63; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14161b; --surface: #1c1f26; --fg: #e7e9ee; --muted: #9aa1b2; --line: #2c303a;
+  --accent: #8ea4ff; --good: #4cc38a; --bad: #f07a63; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--fg); font: 14px/1.5 var(--font-body);
+  padding-inline: max(16px, 3vw); padding-block: 24px 48px;
+}
+main { max-width: 1240px; margin: 0 auto; display: grid; gap: 32px; }
+h1, h2, h3 { margin: 0; text-wrap: balance; font-weight: 600; }
+h1 { font-size: 1.6rem; }
+h2 { font-size: 1.15rem; }
+h3 { font-size: 0.95rem; }
+.label { font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+p { margin: 0; max-width: 70ch; }
+header { display: grid; gap: 12px; }
+.facts { display: flex; flex-wrap: wrap; gap: 8px 28px; }
+.facts div { display: grid; }
+.facts .v { font-family: var(--font-mono); font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+section { display: grid; gap: 14px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+.agg { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.agg figure { margin: 0; display: grid; gap: 6px; min-width: 0; }
+.agg .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+canvas { width: 100%; height: auto; max-width: 100%; display: block; border-radius: 4px; image-rendering: auto; }
+.viewer { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 760px) { .viewer { grid-template-columns: 1fr; } }
+.episodes { display: grid; gap: 4px; max-height: 70vh; overflow-y: auto; }
+.episodes button {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%;
+  text-align: left; font: inherit; color: var(--fg); background: transparent;
+  border: 1px solid transparent; border-radius: 6px; padding: 6px 8px; cursor: pointer;
+}
+.episodes button:hover { border-color: var(--line); }
+.episodes button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.pill { font-size: 0.72rem; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; white-space: nowrap; }
+.pill.good { color: var(--good); }
+.pill.bad { color: var(--bad); }
+.pill.na { color: var(--muted); }
+.controls { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+.controls label { display: flex; gap: 6px; align-items: center; }
+select, button.ctl {
+  font: inherit; color: var(--fg); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 10px; cursor: pointer;
+}
+input[type="range"] { flex: 1 1 200px; accent-color: var(--accent); min-width: 0; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cams { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+.cam { display: grid; gap: 6px; min-width: 0; }
+.cam canvas { cursor: crosshair; }
+.cam .row { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.scale { display: flex; align-items: center; gap: 8px; }
+.scale canvas { width: 160px; height: 10px; }
+.note { font-size: 0.85rem; color: var(--muted); }
+table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+th, td { text-align: left; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.tablewrap { overflow-x: auto; }
+a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="label">ViT patch attention · evaluation</div>
+    <h1 id="title">ViT attention</h1>
+    <div class="facts" id="facts"></div>
+    <p class="muted">Heatmaps show how much attention each image patch receives inside the policy's ViT encoder.
+      <b>Rollout</b> combines all layers (residual mixed in as ½A + ½I) and averages over the output tokens, which the encoder
+      flattens with equal weight. Each map is stretched from its own minimum to its maximum, so compare shapes, and read the
+      “× uniform” figure for how peaked a map is (1.0 = attention spread evenly).</p>
+  </header>
+
+  <section>
+    <h2>Mean saliency over whole episodes</h2>
+    <p class="note" id="agg-note"></p>
+    <div class="agg" id="agg"></div>
+  </section>
+
+  <section>
+    <h2>Episodes</h2>
+    <div class="viewer">
+      <div class="panel episodes" id="episodes" role="list"></div>
+      <div class="panel" style="display:grid; gap:14px; min-width:0">
+        <div class="controls">
+          <button class="ctl" id="play" type="button">Play</button>
+          <input type="range" id="step" min="0" max="0" value="0" aria-label="Policy step">
+          <span class="mono" id="step-label"></span>
+        </div>
+        <div class="controls">
+          <label for="mode">Map
+            <select id="mode"></select>
+          </label>
+          <label for="alpha">Overlay
+            <input type="range" id="alpha" min="0" max="100" value="60" style="flex:0 1 120px">
+          </label>
+          <span class="scale"><span class="label">low</span><canvas id="cbar" width="160" height="10"></canvas><span class="label">high</span></span>
+        </div>
+        <div class="cams" id="cams"></div>
+        <p class="note" id="viewer-note"></p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>All episodes</h2>
+    <div class="panel tablewrap"><table id="table"></table></div>
+  </section>
+</main>
+
+<script id="data" type="application/json">/*__VIT_ATTENTION_DATA__*/null</script>
+<script>
+(function () {
+  const D = JSON.parse(document.getElementById('data').textContent);
+  if (!D) { document.getElementById('title').textContent = 'No data'; return; }
+
+  // inferno colormap, 9 stops
+  const STOPS = [[0,0,4],[31,12,72],[85,15,109],[136,34,106],[186,54,85],[227,89,51],[249,140,10],[249,201,50],[252,255,164]];
+  function cmap(t) {
+    t = Math.min(1, Math.max(0, t)) * (STOPS.length - 1);
+    const i = Math.min(STOPS.length - 2, Math.floor(t)), f = t - i, a = STOPS[i], b = STOPS[i + 1];
+    return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+  }
+  function decode(b64) {
+    const s = atob(b64), out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+  const imgCache = new Map();
+  function loadImage(src) {
+    if (!imgCache.has(src)) {
+      const im = new Image();
+      im.src = src;
+      imgCache.set(src, new Promise(res => { im.onload = () => res(im); im.onerror = () => res(null); }));
+    }
+    return imgCache.get(src);
+  }
+  const camName = k => k.replace(/_image$/, '').replace(/^robot0_/, '').replace(/_/g, ' ');
+  const fmt = (v, d = 2) => v == null ? '–' : Number(v).toFixed(d);
+  function outcomePill(success) {
+    const s = document.createElement('span');
+    s.className = 'pill ' + (success === true ? 'good' : success === false ? 'bad' : 'na');
+    s.textContent = success === true ? 'success' : success === false ? 'failure' : 'n/a';
+    return s;
+  }
+
+  // draw image + per-patch heat cells onto a canvas; values: array of N, highlight: patch index or -1
+  const SCALE = 4;
+  async function draw(canvas, imgSrc, values, geom, alpha, highlight, marker) {
+    const im = imgSrc ? await loadImage(imgSrc) : null;
+    const w = im ? im.naturalWidth : geom.grid * geom.stride, h = im ? im.naturalHeight : w;
+    canvas.width = w * SCALE; canvas.height = h * SCALE;
+    const ctx = canvas.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    if (im) ctx.drawImage(im, 0, 0, canvas.width, canvas.height);
+    else { ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+    if (!values) return;
+    let lo = Infinity, hi = -Infinity;
+    for (const v of values) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    const span = Math.max(hi - lo, 1e-9), g = geom.grid, st = geom.stride * SCALE;
+    const off = (geom.field - geom.stride) / 2 * SCALE;
+    for (let r = 0; r < g; r++) for (let c = 0; c < g; c++) {
+      const [R, G, B] = cmap((values[r * g + c] - lo) / span);
+      ctx.fillStyle = `rgba(${R|0},${G|0},${B|0},${alpha})`;
+      ctx.fillRect(off + c * st, off + r * st, st, st);
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 1;
+    for (let i = 0; i <= g; i++) {
+      ctx.beginPath(); ctx.moveTo(off + i * st, off); ctx.lineTo(off + i * st, off + g * st); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(off, off + i * st); ctx.lineTo(off + g * st, off + i * st); ctx.stroke();
+    }
+    if (highlight >= 0) {
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+      ctx.strokeRect(off + (highlight % g) * st, off + Math.floor(highlight / g) * st, st, st);
+      if (marker) {
+        ctx.fillStyle = '#fff'; ctx.font = `${Math.max(11, st * 0.45)}px sans-serif`;
+        ctx.fillText(marker, off + (highlight % g) * st + 3, off + Math.floor(highlight / g) * st + st * 0.5);
+      }
+    }
+  }
+  function patchAt(canvas, ev, geom) {
+    const rect = canvas.getBoundingClientRect();
+    const px = (ev.clientX - rect.left) / rect.width * canvas.width / SCALE;
+    const py = (ev.clientY - rect.top) / rect.height * canvas.height / SCALE;
+    const off = (geom.field - geom.stride) / 2;
+    const c = Math.floor((px - off) / geom.stride), r = Math.floor((py - off) / geom.stride);
+    return (r < 0 || c < 0 || r >= geom.grid || c >= geom.grid) ? -1 : r * geom.grid + c;
+  }
+
+  // ----- header -----
+  const meta = D.meta || {};
+  document.getElementById('title').textContent = meta.task ? `ViT attention · ${meta.task}` : 'ViT attention';
+  document.title = meta.task ? `ViT Attention ${meta.task}` : 'ViT Attention Eval';
+  const facts = [
+    ['test success', D.scores['test/mean_score'] != null ? fmt(D.scores['test/mean_score']) : '–'],
+    ['train success', D.scores['train/mean_score'] != null ? fmt(D.scores['train/mean_score']) : '–'],
+    ['episodes', D.all_episodes.length],
+    ['cameras', D.cameras.length],
+    ['patches', D.cameras.map(k => `${D.geometry[k].grid}×${D.geometry[k].grid}`).join(', ')],
+    ['ViT', `${D.depth} layers · ${D.num_head} heads`],
+  ];
+  if (meta.policy) facts.push(['policy', meta.policy]);
+  if (meta.checkpoint) facts.push(['checkpoint', meta.checkpoint]);
+  const factsEl = document.getElementById('facts');
+  for (const [k, v] of facts) {
+    const d = document.createElement('div');
+    d.innerHTML = `<span class="label"></span><span class="v"></span>`;
+    d.children[0].textContent = k; d.children[1].textContent = v;
+    factsEl.appendChild(d);
+  }
+
+  // ----- aggregate -----
+  const aggEl = document.getElementById('agg');
+  const aggTest = (D.aggregate && D.aggregate.test) || {};
+  document.getElementById('agg-note').textContent =
+    'Test episodes, saliency averaged over every policy step, split by outcome. ' +
+    'Drawn over the first recorded frame of each camera for reference.';
+  for (const key of D.cameras) {
+    const fig = document.createElement('figure');
+    fig.innerHTML = `<h3></h3><div class="pair"></div>`;
+    fig.querySelector('h3').textContent = camName(key);
+    const pair = fig.querySelector('.pair');
+    for (const outcome of ['success', 'failure']) {
+      const entry = aggTest[outcome] && aggTest[outcome][key];
+      const wrap = document.createElement('div');
+      wrap.style.display = 'grid'; wrap.style.gap = '4px'; wrap.style.minWidth = '0';
+      const cv = document.createElement('canvas');
+      const cap = document.createElement('span');
+      cap.className = 'label';
+      cap.textContent = entry ? `${outcome} · ${entry.n_episodes} ep` : `${outcome} · none`;
+      wrap.append(cv, cap); pair.appendChild(wrap);
+      draw(cv, D.backgrounds[key], entry ? entry.saliency : null, D.geometry[key], 0.65, -1);
+    }
+    aggEl.appendChild(fig);
+  }
+
+  // ----- viewer -----
+  const modeEl = document.getElementById('mode');
+  const modes = [['rollout', 'Rollout, all layers']];
+  for (let l = 0; l < D.depth; l++) {
+    modes.push([`L${l}`, `Layer ${l + 1}, head mean`]);
+    for (let h = 0; h < D.num_head; h++) modes.push([`L${l}H${h}`, `Layer ${l + 1}, head ${h + 1}`]);
+  }
+  for (const [v, t] of modes) { const o = document.createElement('option'); o.value = v; o.textContent = t; modeEl.appendChild(o); }
+
+  const cb = document.getElementById('cbar').getContext('2d');
+  for (let x = 0; x < 160; x++) { const [r, g, b] = cmap(x / 159); cb.fillStyle = `rgb(${r|0},${g|0},${b|0})`; cb.fillRect(x, 0, 1, 10); }
+
+  const state = { ep: 0, step: 0, query: {}, playing: null };
+  const stepEl = document.getElementById('step'), stepLabel = document.getElementById('step-label');
+  const camsEl = document.getElementById('cams');
+  const decoded = new WeakMap();
+  function frameData(f) {
+    if (!decoded.has(f)) decoded.set(f, {
+      sal: decode(f.sal), recv: decode(f.recv), roll: f.roll ? decode(f.roll) : null,
+    });
+    return decoded.get(f);
+  }
+  function mapFor(f, key) {
+    const n = D.geometry[key].grid ** 2, d = frameData(f), mode = modeEl.value, q = state.query[key];
+    if (mode === 'rollout') {
+      if (q >= 0 && d.roll) return { values: d.roll.subarray(q * n, (q + 1) * n), what: `where patch ${q} draws from` };
+      return { values: d.sal, what: `rollout saliency · peak ${fmt(f.peak)}× uniform` };
+    }
+    const m = mode.match(/^L(\d+)(?:H(\d+))?$/), l = +m[1], h = m[2] == null ? D.num_head : +m[2];
+    const start = (l * (D.num_head + 1) + h) * n;
+    return { values: d.recv.subarray(start, start + n), what: 'attention received' };
+  }
+
+  const camEls = {};
+  for (const key of D.cameras) {
+    const el = document.createElement('div');
+    el.className = 'cam';
+    el.innerHTML = `<div class="row"><h3></h3><span class="note"></span></div><canvas></canvas>`;
+    el.querySelector('h3').textContent = camName(key);
+    const cv = el.querySelector('canvas');
+    cv.addEventListener('click', ev => {
+      if (modeEl.value !== 'rollout') return;
+      const p = patchAt(cv, ev, D.geometry[key]);
+      state.query[key] = (p === state.query[key]) ? -1 : p;
+      render();
+    });
+    camsEl.appendChild(el);
+    camEls[key] = el;
+  }
+
+  function episode() { return D.episodes[state.ep]; }
+  function nSteps(ep) { return Math.max(0, ...D.cameras.map(k => (ep.cams[k] || []).length)); }
+  async function render() {
+    const ep = episode();
+    if (!ep) return;
+    const alpha = document.getElementById('alpha').value / 100;
+    let stepNum = null;
+    for (const key of D.cameras) {
+      const el = camEls[key], frames = ep.cams[key] || [];
+      const f = frames[Math.min(state.step, frames.length - 1)];
+      if (!f) { el.hidden = true; continue; }
+      el.hidden = false;
+      stepNum = f.step;
+      const { values, what } = mapFor(f, key);
+      const q = modeEl.value === 'rollout' ? (state.query[key] ?? -1) : -1;
+      el.querySelector('.note').textContent = what;
+      await draw(el.querySelector('canvas'), f.img, values, D.geometry[key], alpha, q, q >= 0 ? 'q' : '');
+    }
+    stepLabel.textContent = stepNum == null ? '' : `step ${stepNum} · env t=${stepNum * D.n_action_steps}`;
+    const canQuery = D.episodes.some(e => D.cameras.some(k => (e.cams[k] || [])[0] && e.cams[k][0].roll));
+    const parts = [];
+    parts.push(modeEl.value === 'rollout'
+      ? (canQuery ? 'Click a patch to see which patches it draws from; click it again to go back.' : 'This run has too many patches to embed the per-patch rollout.')
+      : 'Per-layer maps show the attention each patch receives, averaged over all query patches.');
+    if (D.step_stride > 1) parts.push(`Showing every ${D.step_stride}th policy step to keep this file small; frames/ has all of them.`);
+    const note = document.getElementById('viewer-note');
+    note.textContent = parts.join(' ') + ' ';
+    if (ep.video) {
+      const a = document.createElement('a'); a.href = ep.video; a.textContent = 'Rollout video'; a.target = '_blank';
+      note.appendChild(a);
+    }
+  }
+
+  const listEl = document.getElementById('episodes');
+  D.episodes.forEach((ep, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.setAttribute('aria-pressed', i === 0 ? 'true' : 'false');
+    const name = document.createElement('span'); name.className = 'mono'; name.textContent = `${ep.prefix} ${ep.seed}`;
+    b.append(name, outcomePill(ep.success));
+    b.addEventListener('click', () => {
+      state.ep = i; state.step = 0; state.query = {};
+      listEl.querySelectorAll('button').forEach((x, j) => x.setAttribute('aria-pressed', j === i ? 'true' : 'false'));
+      stepEl.max = Math.max(0, nSteps(ep) - 1); stepEl.value = 0;
+      render();
+    });
+    listEl.appendChild(b);
+  });
+  if (!D.episodes.length) listEl.textContent = 'No episodes were recorded.';
+  stepEl.max = D.episodes.length ? Math.max(0, nSteps(D.episodes[0]) - 1) : 0;
+  stepEl.addEventListener('input', () => { state.step = +stepEl.value; render(); });
+  modeEl.addEventListener('change', render);
+  document.getElementById('alpha').addEventListener('input', render);
+
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const playBtn = document.getElementById('play');
+  playBtn.addEventListener('click', () => {
+    if (state.playing) { clearInterval(state.playing); state.playing = null; playBtn.textContent = 'Play'; return; }
+    playBtn.textContent = 'Pause';
+    state.playing = setInterval(() => {
+      const max = +stepEl.max;
+      state.step = state.step >= max ? 0 : state.step + 1;
+      stepEl.value = state.step; render();
+    }, reduceMotion ? 800 : 250);
+  });
+
+  // ----- table -----
+  const table = document.getElementById('table');
+  const head = ['episode', 'outcome', 'max reward', ...D.cameras.map(k => `${camName(k)} peak × uniform`)];
+  table.innerHTML = '<thead><tr></tr></thead><tbody></tbody>';
+  for (const h of head) { const th = document.createElement('th'); th.className = 'label'; th.textContent = h; table.tHead.rows[0].appendChild(th); }
+  for (const e of D.all_episodes) {
+    const tr = table.tBodies[0].insertRow();
+    tr.insertCell().textContent = `${e.prefix} ${e.seed}`;
+    tr.insertCell().appendChild(outcomePill(e.success));
+    const r = tr.insertCell(); r.className = 'mono'; r.textContent = fmt(e.max_reward);
+    for (const k of D.cameras) { const c = tr.insertCell(); c.className = 'mono'; c.textContent = fmt(e.peak_over_uniform[k]); }
+  }
+
+  render();
+})();
+</script>
+</body>
+</html>
